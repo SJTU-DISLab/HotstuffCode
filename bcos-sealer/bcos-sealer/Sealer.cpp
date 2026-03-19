@@ -158,7 +158,6 @@ void Sealer::submitProposal(bool _containSysTxs, bcos::protocol::Block::Ptr _blo
     {
         SEAL_LOG(INFO) << LOG_DESC("submitProposal return for the block has no transactions")
                        << LOG_KV("proposalIndex", _block->blockHeader()->number());
-        return;
     }
     if (_block->blockHeader()->number() <= m_sealingManager->latestNumber())
     {
@@ -192,14 +191,24 @@ void Sealer::submitProposal(bool _containSysTxs, bcos::protocol::Block::Ptr _blo
                    << LOG_KV("sysTxs", _containSysTxs)
                    << LOG_KV("txsSize", _block->transactionsHashSize())
                    << LOG_KV("version", version);
+    
+    // Capture sealingManager to put back transactions on failure
+    auto sealingManager = m_sealingManager;
     m_sealerConfig->consensus()->asyncSubmitProposal(_containSysTxs, *_block,
-        _block->blockHeader()->number(), _block->blockHeader()->hash(), [_block](auto&& _error) {
+        _block->blockHeader()->number(), _block->blockHeader()->hash(), 
+        [_block, sealingManager](auto&& _error) {
             if (_error == nullptr)
             {
                 return;
             }
             SEAL_LOG(WARNING) << LOG_DESC("asyncSubmitProposal failed: put back the transactions")
                               << LOG_KV("txsSize", _block->transactionsHashSize());
+            // Put back the transactions to txpool so they can be sealed again
+            if (_block->transactionsHashSize() > 0)
+            {
+                sealingManager->notifyResetTxsFlag(
+                    ::ranges::to<std::vector>(_block->transactionHashes()), false);
+            }
         });
 }
 

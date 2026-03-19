@@ -1039,11 +1039,12 @@ void NodeConfig::loadLedgerConfig(boost::property_tree::ptree const& _genesisCon
             InvalidConfig() << errinfo_comment("consensus.consensus_type is null, please set it!"));
     }
     if (m_genesisConfig.m_consensusType != bcos::ledger::PBFT_CONSENSUS_TYPE &&
-        m_genesisConfig.m_consensusType != bcos::ledger::RPBFT_CONSENSUS_TYPE)
+        m_genesisConfig.m_consensusType != bcos::ledger::RPBFT_CONSENSUS_TYPE &&
+        m_genesisConfig.m_consensusType != bcos::ledger::HOTSTUFF_CONSENSUS_TYPE)
     {
         BOOST_THROW_EXCEPTION(
             InvalidConfig() << errinfo_comment(
-                "consensus.consensus_type is illegal, it must be pbft or rpbft!"));
+                "consensus.consensus_type is illegal, it must be pbft, rpbft or hotstuff!"));
     }
     // blockTxCountLimit
     auto blockTxCountLimit =

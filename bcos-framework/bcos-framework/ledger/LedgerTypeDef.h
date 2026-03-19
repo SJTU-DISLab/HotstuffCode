@@ -56,6 +56,8 @@ constexpr static std::string_view SYSTEM_KEY_COMPATIBILITY_VERSION = magic_enum:
 constexpr static std::string_view SYSTEM_KEY_RPBFT_EPOCH_SEALER_NUM = magic_enum::enum_name(SystemConfig::feature_rpbft_epoch_sealer_num);
 constexpr static std::string_view SYSTEM_KEY_RPBFT_EPOCH_BLOCK_NUM = magic_enum::enum_name(SystemConfig::feature_rpbft_epoch_block_num);
 constexpr static std::string_view SYSTEM_KEY_RPBFT_SWITCH = magic_enum::enum_name(SystemConfig::feature_rpbft);
+constexpr static std::string_view SYSTEM_KEY_CONSENSUS_TYPE =
+    magic_enum::enum_name(SystemConfig::consensus_type);
 // system configuration for balance
 constexpr static std::string_view SYSTEM_KEY_BALANCE_PRECOMPILED_SWITCH = magic_enum::enum_name(SystemConfig::feature_balance_precompiled);
 // notify rotate key for rpbft
@@ -64,6 +66,7 @@ constexpr static std::string_view ENABLE_BALANCE_TRANSFER = magic_enum::enum_nam
 // clang-format on
 constexpr static std::string_view PBFT_CONSENSUS_TYPE = "pbft";
 constexpr static std::string_view RPBFT_CONSENSUS_TYPE = "rpbft";
+constexpr static std::string_view HOTSTUFF_CONSENSUS_TYPE = "hotstuff";
 
 // system config struct
 using SystemConfigEntry = std::tuple<std::string, bcos::protocol::BlockNumber>;
@@ -126,6 +129,7 @@ enum ConsensusType : uint32_t
 {
     PBFT_TYPE = 1,
     RPBFT_TYPE = 2,
+    HOTSTUFF_TYPE = 3,
 };
 struct CurrentState
 {

@@ -69,6 +69,7 @@ enum ModuleID
 {
     PBFT = 1000,
     Raft = 1001,
+    Hotstuff = 1002,
 
     BlockSync = 2000,
     TxsSync = 2001,
@@ -252,6 +253,10 @@ inline std::optional<ModuleID> stringToModuleID(const std::string& _moduleName)
     {
         return bcos::protocol::ModuleID::PBFT;
     }
+    else if (boost::iequals(_moduleName, "hotstuff"))
+    {
+        return bcos::protocol::ModuleID::Hotstuff;
+    }
     else if (boost::iequals(_moduleName, "amop"))
     {
         return bcos::protocol::ModuleID::AMOP;
@@ -286,6 +291,8 @@ inline std::string moduleIDToString(ModuleID _moduleID)
         return "pbft";
     case ModuleID::Raft:
         return "raft";
+    case ModuleID::Hotstuff:
+        return "hotstuff";
     case ModuleID::BlockSync:
         return "block_sync";
     case ModuleID::TxsSync:

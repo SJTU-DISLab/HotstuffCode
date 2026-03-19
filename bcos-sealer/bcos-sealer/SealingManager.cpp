@@ -215,11 +215,6 @@ size_t SealingManager::pendingTxsSize()
 
 bool SealingManager::reachMinSealTimeCondition()
 {
-    auto txsSize = pendingTxsSize();
-    if (txsSize == 0)
-    {
-        return false;
-    }
     if ((utcSteadyTime() - m_lastSealTime) < m_config->minSealTime())
     {
         return false;
@@ -316,7 +311,9 @@ void bcos::sealer::SealingManager::resetSealingInfo(
         return;
     }
     // non-continuous sealing request
-    if (m_sealingNumber > m_endSealingNumber || _startSealingNumber != (m_endSealingNumber + 1))
+    // Note: Only clear pending txs when sealing number actually changes (not just repeated calls)
+    if (m_sealingNumber > m_endSealingNumber || 
+        (_startSealingNumber != (m_endSealingNumber + 1) && _startSealingNumber != m_startSealingNumber))
     {
         clearPendingTxs();
         m_startSealingNumber = _startSealingNumber;

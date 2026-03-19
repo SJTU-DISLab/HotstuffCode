@@ -21,6 +21,7 @@
 #pragma once
 #include "FrontServiceInitializer.h"
 #include "PBFTInitializer.h"
+#include "HotstuffInitializer.h"
 #include "ProtocolInitializer.h"
 #include "TxPoolInitializer.h"
 #include "bcos-framework/protocol/ProtocolTypeDef.h"
@@ -66,6 +67,7 @@ public:
     bcos::tool::NodeConfig::Ptr nodeConfig() { return m_nodeConfig; }
     ProtocolInitializer::Ptr protocolInitializer() { return m_protocolInitializer; }
     PBFTInitializer::Ptr pbftInitializer() { return m_pbftInitializer; }
+    HotstuffInitializer::Ptr hotstuffInitializer() { return m_hotstuffInitializer; }
     TxPoolInitializer::Ptr txPoolInitializer() { return m_txpoolInitializer; }
 
     bcos::ledger::LedgerInterface::Ptr ledger() { return m_ledger; }
@@ -109,6 +111,7 @@ private:
     FrontServiceInitializer::Ptr m_frontServiceInitializer;
     TxPoolInitializer::Ptr m_txpoolInitializer;
     PBFTInitializer::Ptr m_pbftInitializer;
+    HotstuffInitializer::Ptr m_hotstuffInitializer;
 #ifdef WITH_LIGHTNODE
     // Note: since LightNodeInitializer use weak_ptr of shared_from_this, this object must be exists
     // for the whole life time

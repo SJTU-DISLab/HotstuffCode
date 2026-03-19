@@ -1,0 +1,639 @@
+#include "HotstuffInitializer.h"
+#include "Common.h"
+#include <bcos-framework/election/FailOverTypeDef.h>
+#include <bcos-framework/protocol/GlobalConfig.h>
+#include <bcos-framework/storage/KVStorageHelper.h>
+#ifdef WITH_TIKV
+#include <bcos-leader-election/src/LeaderElectionFactory.h>
+#endif
+#include <bcos-hotstuff/hotstuff/HotstuffFactory.h>
+#include <bcos-hotstuff/hotstuff/utilities/Common.h>
+#include <bcos-scheduler/src/SchedulerManager.h>
+#include <bcos-sealer/SealerFactory.h>
+#include <bcos-sync/BlockSyncFactory.h>
+#include <bcos-tars-protocol/client/GatewayServiceClient.h>
+#include <bcos-tars-protocol/protocol/GroupInfoCodecImpl.h>
+#include <bcos-tars-protocol/protocol/MemberImpl.h>
+#include <bcos-txpool/TxPool.h>
+#include <bcos-txpool/TxPoolFactory.h>
+#include <bcos-utilities/FileUtility.h>
+#include <include/BuildInfo.h>
+#include <json/json.h>
+
+using namespace bcos;
+using namespace bcos::tool;
+using namespace bcos::protocol;
+using namespace bcos::crypto;
+using namespace bcos::consensus;
+using namespace bcos::sealer;
+using namespace bcos::txpool;
+using namespace bcos::sync;
+using namespace bcos::ledger;
+using namespace bcos::storage;
+using namespace bcos::scheduler;
+using namespace bcos::initializer;
+using namespace bcos::group;
+using namespace bcos::protocol;
+using namespace bcos::election;
+
+HotstuffInitializer::HotstuffInitializer(bcos::protocol::NodeArchitectureType _nodeArchType,
+    bcos::tool::NodeConfig::Ptr _nodeConfig, ProtocolInitializer::Ptr _protocolInitializer,
+    bcos::txpool::TxPoolInterface::Ptr _txpool, std::shared_ptr<bcos::ledger::Ledger> _ledger,
+    bcos::scheduler::SchedulerInterface::Ptr _scheduler,
+    bcos::storage::StorageInterface::Ptr _storage,
+    bcos::front::FrontServiceInterface::Ptr _frontService,
+    bcos::tool::NodeTimeMaintenance::Ptr _nodeTimeMaintenance)
+  : m_nodeArchType(_nodeArchType),
+    m_nodeConfig(std::move(_nodeConfig)),
+    m_protocolInitializer(std::move(_protocolInitializer)),
+    m_txpool(std::move(_txpool)),
+    m_ledger(std::move(_ledger)),
+    m_scheduler(std::move(_scheduler)),
+    m_storage(std::move(_storage)),
+    m_frontService(std::move(_frontService)),
+    m_nodeTimeMaintenance(std::move(_nodeTimeMaintenance))
+{
+    m_groupInfoCodec = std::make_shared<bcostars::protocol::GroupInfoCodecImpl>();
+    g_BCOSConfig.setIsWasm(m_nodeConfig->isWasm());
+
+    createSealer();
+    createHotstuff();
+    createSync();
+    registerHandlers();
+    initChainNodeInfo(m_nodeArchType, m_nodeConfig);
+}
+
+std::string HotstuffInitializer::generateGenesisConfig(bcos::tool::NodeConfig::Ptr _nodeConfig)
+{
+    Json::Value genesisConfig;
+    genesisConfig["consensusType"] = _nodeConfig->consensusType();
+    genesisConfig["blockTxCountLimit"] = _nodeConfig->ledgerConfig()->blockTxCountLimit();
+    genesisConfig["txGasLimit"] = (int64_t)(_nodeConfig->txGasLimit());
+    genesisConfig["consensusLeaderPeriod"] = _nodeConfig->ledgerConfig()->leaderSwitchPeriod();
+    Json::Value sealerList(Json::arrayValue);
+    auto consensusNodeList = _nodeConfig->ledgerConfig()->consensusNodeList();
+    for (auto const& node : consensusNodeList)
+    {
+        Json::Value sealer;
+        sealer["nodeID"] = node.nodeID->hex();
+        sealer["weight"] = node.voteWeight;
+        sealerList.append(sealer);
+    }
+    genesisConfig["sealerList"] = sealerList;
+    Json::FastWriter fastWriter;
+    std::string genesisConfigStr = fastWriter.write(genesisConfig);
+    return genesisConfigStr;
+}
+
+std::string HotstuffInitializer::generateIniConfig(bcos::tool::NodeConfig::Ptr _nodeConfig)
+{
+    Json::Value iniConfig;
+    Json::Value binaryInfo;
+
+    // get the binaryInfo
+    binaryInfo["version"] = FISCO_BCOS_PROJECT_VERSION;
+    binaryInfo["gitCommitHash"] = FISCO_BCOS_COMMIT_HASH;
+    binaryInfo["platform"] = FISCO_BCOS_BUILD_PLATFORM;
+    binaryInfo["buildTime"] = FISCO_BCOS_BUILD_TIME;
+    iniConfig["binaryInfo"] = binaryInfo;
+
+    iniConfig["chainID"] = _nodeConfig->chainId();
+    iniConfig["groupID"] = _nodeConfig->groupId();
+    iniConfig["smCryptoType"] = _nodeConfig->smCryptoType();
+    iniConfig["isWasm"] = _nodeConfig->isWasm();
+    iniConfig["isAuthCheck"] = _nodeConfig->isAuthCheck();
+    iniConfig["isSerialExecute"] = _nodeConfig->isSerialExecute();
+    iniConfig["nodeName"] = _nodeConfig->nodeName();
+    iniConfig["nodeID"] = m_protocolInitializer->keyPair()->publicKey()->hex();
+    iniConfig["rpcServiceName"] = _nodeConfig->rpcServiceName();
+    iniConfig["gatewayServiceName"] = _nodeConfig->gatewayServiceName();
+    Json::FastWriter fastWriter;
+    std::string iniConfigStr = fastWriter.write(iniConfig);
+    return iniConfigStr;
+}
+
+void HotstuffInitializer::initChainNodeInfo(
+    bcos::protocol::NodeArchitectureType _nodeArchType, bcos::tool::NodeConfig::Ptr _nodeConfig)
+{
+    m_groupInfo = std::make_shared<GroupInfo>(_nodeConfig->chainId(), _nodeConfig->groupId());
+    m_groupInfo->setGenesisConfig(generateGenesisConfig(_nodeConfig));
+    m_groupInfo->setWasm(_nodeConfig->isWasm());
+    m_groupInfo->setSmCryptoType(_nodeConfig->smCryptoType());
+    int32_t nodeType = bcos::group::NodeCryptoType::NON_SM_NODE;
+    if (_nodeConfig->smCryptoType())
+    {
+        nodeType = bcos::group::NodeCryptoType::SM_NODE;
+    }
+    bool microServiceMode = true;
+    if (_nodeArchType == bcos::protocol::NodeArchitectureType::AIR)
+    {
+        microServiceMode = false;
+    }
+
+    m_nodeInfo = std::make_shared<ChainNodeInfo>(_nodeConfig->nodeName(), nodeType);
+    m_nodeInfo->setNodeID(m_protocolInitializer->keyPair()->publicKey()->hex());
+
+    m_nodeInfo->setIniConfig(generateIniConfig(_nodeConfig));
+    m_nodeInfo->setMicroService(microServiceMode);
+    m_nodeInfo->setNodeType(m_blockSync->config()->nodeType());
+    m_nodeInfo->setNodeCryptoType(
+        (_nodeConfig->smCryptoType() ? NodeCryptoType::SM_NODE : NON_SM_NODE));
+    if (_nodeArchType == bcos::protocol::NodeArchitectureType::AIR)
+    {
+        m_nodeInfo->appendServiceInfo(SCHEDULER, SCHEDULER_SERVANT_NAME);
+        m_nodeInfo->appendServiceInfo(LEDGER, LEDGER_SERVANT_NAME);
+        m_nodeInfo->appendServiceInfo(FRONT, FRONT_SERVANT_NAME);
+        m_nodeInfo->appendServiceInfo(TXPOOL, TXPOOL_SERVANT_NAME);
+    }
+    // Note: must set the serviceInfo for rpc/gateway to pass the groupInfo check when sync latest
+    // groupInfo to rpc/gateway service
+    m_nodeInfo->appendServiceInfo(GATEWAY, m_nodeConfig->gatewayServiceName());
+    m_nodeInfo->appendServiceInfo(RPC, m_nodeConfig->rpcServiceName());
+    // set protocolInfo
+    auto nodeProtocolInfo = g_BCOSConfig.protocolInfo(ProtocolModuleID::NodeService);
+    m_nodeInfo->setNodeProtocol(*nodeProtocolInfo);
+    m_nodeInfo->setCompatibilityVersion(m_hotstuff->compatibilityVersion());
+    m_nodeInfo->setFeatureKeys(
+        ledger::Features::featureKeys() |
+        RANGES::views::transform([](std::string_view view) { return std::string(view); }));
+    m_nodeInfo->setSupportConfigs(
+        ledger::SystemConfigs::supportConfigs() |
+        RANGES::views::transform([](std::string_view view) { return std::string(view); }));
+    m_groupInfo->appendNodeInfo(m_nodeInfo);
+    INITIALIZER_LOG(INFO) << LOG_DESC("HotstuffInitializer::initChainNodeInfo")
+                          << LOG_KV("nodeType", m_nodeInfo->nodeType())
+                          << LOG_KV("nodeCryptoType", m_nodeInfo->nodeCryptoType())
+                          << LOG_KV("nodeName", _nodeConfig->nodeName())
+                          << LOG_KV("compatibilityVersion", m_nodeInfo->compatibilityVersion());
+}
+
+void HotstuffInitializer::start()
+{
+    if (!m_nodeConfig->enableFailOver())
+    {
+        m_blockSync->enableAsMaster(true);
+        m_hotstuff->enableAsMasterNode(true);
+    }
+    m_sealer->start();
+    m_blockSync->start();
+    m_hotstuff->start();
+    if (m_leaderElection)
+    {
+        m_leaderElection->start();
+    }
+}
+
+void HotstuffInitializer::stop()
+{
+    if (m_leaderElection)
+    {
+        m_leaderElection->stop();
+    }
+    m_sealer->stop();
+    m_blockSync->stop();
+    m_hotstuff->stop();
+    m_storage->stop();
+}
+
+void HotstuffInitializer::init()
+{
+    m_sealer->init(m_hotstuff);
+    m_blockSync->init();
+    
+    // 启动时重置 txpool 的 sealed 状态，清理可能残留的 sealed 交易
+    // 这是必要的，因为上次运行时可能有交易被 sealed 但没有 commit
+    if (m_txpool)
+    {
+        INITIALIZER_LOG(INFO) << LOG_DESC("HotStuff: asyncResetTxPool when startup");
+        m_txpool->asyncResetTxPool([](bcos::Error::Ptr _error) {
+            if (_error)
+            {
+                INITIALIZER_LOG(WARNING) << LOG_DESC("asyncResetTxPool at startup failed")
+                                         << LOG_KV("code", _error->errorCode())
+                                         << LOG_KV("msg", _error->errorMessage());
+            }
+        });
+    }
+    
+    if (m_nodeConfig->enableFailOver())
+    {
+        initConsensusFailOver(m_protocolInitializer->keyPair()->publicKey());
+    }
+    syncGroupNodeInfo();
+}
+
+void HotstuffInitializer::registerHandlers()
+{
+    // handler to notify the sealer reset the sealing proposals
+    std::weak_ptr<Sealer> weakedSealer = m_sealer;
+    m_hotstuff->registerSealerResetNotifier([weakedSealer](
+                                            std::function<void(bcos::Error::Ptr)> _onRecv) {
+        try
+        {
+            auto sealer = weakedSealer.lock();
+            if (!sealer)
+            {
+                return;
+            }
+            sealer->asyncResetSealing(_onRecv);
+        }
+        catch (std::exception const& e)
+        {
+            INITIALIZER_LOG(WARNING) << LOG_DESC("call asyncResetSealing to the sealer exception")
+                                     << LOG_KV("message", boost::diagnostic_information(e));
+        }
+    });
+    
+    // 注意：不要在 view 变更时调用 asyncResetTxPool！
+    // asyncResetTxPool 会重置所有 sealed 交易，包括已经被 commit 但还没从 txpool 删除的交易。
+    // 这会导致交易被重复执行。
+    // 正确的做法是：
+    // 1. 在启动时调用一次 asyncResetTxPool（在 init() 中完成）
+    // 2. 运行时通过 resetSealing -> clearPendingTxs 只重置 sealer 持有的交易
+
+    // register handlers for the consensus to interact with the sealer
+    m_hotstuff->registerSealProposalNotifier(
+        [weakedSealer](size_t _proposalIndex, size_t _proposalEndIndex, size_t _maxTxsToSeal,
+            std::function<void(Error::Ptr)> _onRecvResponse) {
+            try
+            {
+                auto sealer = weakedSealer.lock();
+                if (!sealer)
+                {
+                    return;
+                }
+                sealer->asyncNotifySealProposal(
+                    _proposalIndex, _proposalEndIndex, _maxTxsToSeal, _onRecvResponse);
+            }
+            catch (std::exception const& e)
+            {
+                INITIALIZER_LOG(WARNING) << LOG_DESC("call notify proposal sealing exception")
+                                         << LOG_KV("message", boost::diagnostic_information(e));
+            }
+        });
+
+    // the consensus module notify the latest blockNumber to the sealer
+    m_hotstuff->registerStateNotifier(
+        [weakedSealer](bcos::protocol::BlockNumber _blockNumber, crypto::HashType const& _hash) {
+            try
+            {
+                auto sealer = weakedSealer.lock();
+                if (!sealer)
+                {
+                    return;
+                }
+                sealer->asyncNoteLatestBlockNumber(_blockNumber);
+                sealer->asyncNoteLatestBlockHash(_hash);
+            }
+            catch (std::exception const& e)
+            {
+                INITIALIZER_LOG(WARNING)
+                    << LOG_DESC("call notify the latest block number to the sealer exception")
+                    << LOG_KV("message", boost::diagnostic_information(e));
+            }
+        });
+
+    // the consensus moudle notify new block to the sync module
+    std::weak_ptr<BlockSyncInterface> weakedSync = m_blockSync;
+    m_hotstuff->registerNewBlockNotifier(
+        [weakedSync, weakedSealer](bcos::ledger::LedgerConfig::Ptr _ledgerConfig,
+            std::function<void(Error::Ptr)> _onRecv) {
+            try
+            {
+                auto sync = weakedSync.lock();
+                auto sealer = weakedSealer.lock();
+                if (!sync || !sealer)
+                {
+                    return;
+                }
+                sync->asyncNotifyNewBlock(std::move(_ledgerConfig), std::move(_onRecv));
+            }
+            catch (std::exception const& e)
+            {
+                INITIALIZER_LOG(WARNING)
+                    << LOG_DESC("call notify the latest block to the sync module exception")
+                    << LOG_KV("message", boost::diagnostic_information(e));
+            }
+        });
+
+    m_hotstuff->registerFaultyDiscriminator([weakedSync](bcos::crypto::NodeIDPtr _nodeID) -> bool {
+        try
+        {
+            auto sync = weakedSync.lock();
+            if (!sync)
+            {
+                return false;
+            }
+            return sync->faultyNode(_nodeID);
+        }
+        catch (std::exception const& e)
+        {
+            INITIALIZER_LOG(WARNING)
+                << LOG_DESC("determine the node is faulty or not through the sync module exception")
+                << LOG_KV("node", _nodeID->shortHex())
+                << LOG_KV("message", boost::diagnostic_information(e));
+        }
+        return false;
+    });
+
+    m_hotstuff->registerCommittedProposalNotifier(
+        [weakedSync](bcos::protocol::BlockNumber _committedProposal,
+            std::function<void(Error::Ptr)> _onRecv) {
+            try
+            {
+                auto sync = weakedSync.lock();
+                if (!sync)
+                {
+                    return;
+                }
+                sync->asyncNotifyCommittedIndex(_committedProposal, _onRecv);
+            }
+            catch (std::exception const& e)
+            {
+                INITIALIZER_LOG(WARNING) << LOG_DESC(
+                                                "call notify the latest committed proposal index "
+                                                "to the sync module exception")
+                                         << LOG_KV("message", boost::diagnostic_information(e));
+            }
+        });
+    m_txpool->registerTxsCleanUpSwitch([this]() -> bool {
+        auto config = m_hotstuff->hotstuffEngine()->hotstuffConfig();
+        // should clean up expired txs periodically for non-consensus node
+        if (!config->isConsensusNode())
+        {
+            return true;
+        }
+        // clean up the expired txs for the consensus-timeout node
+        return config->timeout();
+    });
+
+    m_txpool->registerTxsNotifier([this](size_t txsSize, std::function<void(Error::Ptr)> callback) {
+        m_hotstuff->asyncNotifyTxsSize(txsSize, callback);
+    });
+}
+
+void HotstuffInitializer::initNotificationHandlers(bcos::rpc::RPCInterface::Ptr _rpc)
+{
+    // version notification
+    m_hotstuff->registerVersionInfoNotification([_rpc, this](uint32_t _version) {
+        // Note: the nodeInfo and the groupInfo are mutable
+        auto nodeInfo = m_groupInfo->nodeInfo(m_nodeConfig->nodeName());
+        // Note: notify groupInfo to all rpc nodes in pro/max mode
+        nodeInfo->setCompatibilityVersion(_version);
+        _rpc->asyncNotifyGroupInfo(m_groupInfo, [_version](bcos::Error::Ptr&& _error) {
+            if (!_error)
+            {
+                INITIALIZER_LOG(INFO) << LOG_DESC("Election versionInfoNotification success")
+                                      << LOG_KV("version", _version);
+                return;
+            }
+            INITIALIZER_LOG(WARNING)
+                << LOG_DESC("Election versionInfoNotification failed")
+                << LOG_KV("version", _version) << LOG_KV("code", _error->errorCode())
+                << LOG_KV("msg", _error->errorMessage());
+        });
+        onGroupInfoChanged();
+    });
+
+    m_hotstuff->registerTxsStatusSyncHandler([weakTxPool = std::weak_ptr<TxPoolInterface>(m_txpool)]() {
+        auto txpool = weakTxPool.lock();
+        if (!txpool)
+        {
+            return;
+        }
+        txpool->tryToSyncTxsFromPeers();
+    });
+}
+
+void HotstuffInitializer::createSealer()
+{
+    // create sealer
+    auto sealerFactory = SealerFactory(m_nodeConfig, m_protocolInitializer->blockFactory(),
+        m_txpool, m_nodeTimeMaintenance, m_protocolInitializer->keyPair());
+    if (m_nodeConfig->consensusType() == ledger::RPBFT_CONSENSUS_TYPE) [[unlikely]]
+    {
+        m_sealer = sealerFactory.createVRFBasedSealer();
+    }
+    else [[likely]]
+    {
+        m_sealer = sealerFactory.createSealer();
+    }
+}
+
+void HotstuffInitializer::createHotstuff()
+{
+    if(m_nodeConfig->consensusType() != ledger::HOTSTUFF_CONSENSUS_TYPE){
+        BOOST_THROW_EXCEPTION(BCOS_ERROR(
+            -1, "HotstuffInitializer::createHotstuff required consensusType=hotstuff"));
+    }
+    auto keyPair = m_protocolInitializer->keyPair();
+    auto kvStorage = std::make_shared<bcos::storage::KVStorageHelper>(m_storage);
+
+    auto hotstuffFactory = std::make_shared<HotstuffFactory>(m_protocolInitializer->cryptoSuite(),
+        m_protocolInitializer->keyPair(), m_frontService, kvStorage, m_ledger, m_scheduler,
+        m_txpool, m_protocolInitializer->blockFactory(),
+        m_protocolInitializer->txResultFactory());
+
+    m_hotstuff = hotstuffFactory->createHotstuff();
+
+    // 接线网络：使用 frontService 发送 Hotstuff 模块消息
+    if (m_frontService)
+    {
+        auto engine = m_hotstuff->hotstuffEngine();
+        auto cfg = engine->hotstuffConfig();
+        HotstuffEngine::NetHandlers net;
+        net.broadcast = [front = m_frontService, cfg](bcos::consensus::MessageType /*t*/,
+                                const bcos::bytes& payload) {
+            if (!front || payload.empty()) { return; }
+            std::vector<bcos::crypto::NodeIDPtr> nodeIDs;
+            auto consensusList = cfg->consensusNodeList();
+            nodeIDs.reserve(consensusList.size());
+            for (auto const& n : consensusList)
+            {
+                if (n.nodeID) { nodeIDs.push_back(n.nodeID); }
+            }
+            if (nodeIDs.empty()) { return; }
+            front->asyncSendMessageByNodeIDs(
+                bcos::protocol::ModuleID::Hotstuff,
+                nodeIDs,
+                bcos::bytesConstRef(payload.data(), payload.size()));
+        };
+
+        net.sendToLeader = [front = m_frontService, cfg](IndexType leaderIdx,
+                                bcos::consensus::MessageType /*t*/,
+                                const bcos::bytes& payload) {
+            if (!front || payload.empty()) { return; }
+            auto list = cfg->consensusNodeList();
+            if ((size_t)leaderIdx >= list.size()) { return; }
+            auto node = list[leaderIdx].nodeID;
+            if (!node) { return; }
+            front->asyncSendMessageByNodeID(
+                bcos::protocol::ModuleID::Hotstuff,
+                node,
+                bcos::bytesConstRef(payload.data(), payload.size()),
+                0,
+                {});
+        };
+        engine->setNetwork(std::move(net));
+    }
+    
+    auto hotstuffConfig = m_hotstuff->hotstuffEngine()->hotstuffConfig();
+    hotstuffConfig->setCheckPointTimeoutInterval(m_nodeConfig->checkPointTimeoutInterval());
+    hotstuffConfig->setMinSealTime(m_nodeConfig->minSealTime());
+    hotstuffConfig->setPipeLineSize(m_nodeConfig->pipelineSize());
+
+    if (m_nodeConfig->singlePointConsensus())
+    {
+        ConsensusNodeList nodeList;
+        nodeList.emplace_back(
+            m_protocolInitializer->keyPair()->publicKey(), Type::consensus_sealer, 1, 0, 0);
+        hotstuffConfig->setConsensusNodeList(std::move(nodeList));
+        hotstuffConfig->setSinglePointConsensus(true);
+    }
+}
+
+void HotstuffInitializer::createSync()
+{
+    // create sync
+    auto keyPair = m_protocolInitializer->keyPair();
+    auto blockSyncFactory = std::make_shared<BlockSyncFactory>(keyPair->publicKey(),
+        m_protocolInitializer->blockFactory(), m_protocolInitializer->txResultFactory(), m_ledger,
+        m_txpool, m_frontService, m_scheduler, m_hotstuff, m_nodeTimeMaintenance,
+        m_nodeConfig->enableSendBlockStatusByTree(), m_nodeConfig->treeWidth(),
+        m_nodeConfig->syncArchivedBlocks());
+    m_blockSync = blockSyncFactory->createBlockSync();
+    m_blockSync->setFaultyNodeBlockDelta(m_nodeConfig->pipelineSize());
+    m_blockSync->setAllowFreeNodeSync(m_nodeConfig->allowFreeNodeSync());
+}
+
+bcos::txpool::TxPoolInterface::Ptr HotstuffInitializer::txpool()
+{
+    return m_txpool;
+}
+ bcos::sync::BlockSyncInterface::Ptr HotstuffInitializer::blockSync()
+{
+    return m_blockSync;
+}
+bcos::consensus::ConsensusInterface::Ptr HotstuffInitializer::hotstuff()
+{
+    return m_hotstuff;
+}
+bcos::sealer::SealerInterface::Ptr HotstuffInitializer::sealer()
+{
+    return m_sealer;
+}
+
+// sync groupNodeInfo from the gateway
+void HotstuffInitializer::syncGroupNodeInfo()
+{
+    // Note: In air mode, the groupNodeInfo must be successful
+    auto self = std::weak_ptr<HotstuffInitializer>(shared_from_this());
+    m_frontService->asyncGetGroupNodeInfo(
+        [self](Error::Ptr _error, bcos::gateway::GroupNodeInfo::Ptr _groupNodeInfo) {
+            auto hotstuffInit = self.lock();
+            if (!hotstuffInit)
+            {
+                return;
+            }
+            if (_error != nullptr)
+            {
+                INITIALIZER_LOG(WARNING)
+                    << LOG_DESC("asyncGetGroupNodeInfo failed")
+                    << LOG_KV("code", _error->errorCode()) << LOG_KV("msg", _error->errorMessage());
+                return;
+            }
+            try
+            {
+                if (!_groupNodeInfo || _groupNodeInfo->nodeIDList().empty())
+                {
+                    return;
+                }
+                NodeIDSet nodeIdSet;
+                auto const& nodeIDList = _groupNodeInfo->nodeIDList();
+                if (nodeIDList.empty())
+                {
+                    return;
+                }
+                for (auto const& nodeIDStr : nodeIDList)
+                {
+                    auto nodeID =
+                        hotstuffInit->m_protocolInitializer->cryptoSuite()->keyFactory()->createKey(
+                            fromHex(nodeIDStr));
+                    nodeIdSet.insert(nodeID);
+                }
+                // the blockSync module set the connected node list
+                hotstuffInit->m_blockSync->config()->setConnectedNodeList(nodeIdSet);
+                // the txpool module set the connected node list
+                auto txpool = std::dynamic_pointer_cast<bcos::txpool::TxPool>(hotstuffInit->m_txpool);
+                INITIALIZER_LOG(INFO) << LOG_DESC("syncGroupNodeInfo for block sync and txpool")
+                                      << LOG_KV("connectedSize", nodeIdSet.size());
+                txpool->transactionSync()->config()->setConnectedNodeList(std::move(nodeIdSet));
+            }
+            catch (std::exception const& e)
+            {
+                INITIALIZER_LOG(WARNING) << LOG_DESC("asyncGetGroupNodeInfo exception")
+                                         << LOG_KV("message", boost::diagnostic_information(e));
+            }
+        });
+}
+
+void HotstuffInitializer::onGroupInfoChanged()
+{
+    if (!m_leaderElection)
+    {
+        return;
+    }
+    // failover enabled, should sync the latest information to the etcd if the node is
+    // leader
+    INITIALIZER_LOG(INFO) << LOG_DESC("Election onGroupInfoChanged, update the memberConfig");
+    std::string modifiedConfig;
+    m_groupInfoCodec->serialize(modifiedConfig, m_groupInfo);
+    auto memberInfo = m_memberFactory->createMember();
+    memberInfo->setMemberID(m_nodeConfig->memberID());
+    memberInfo->setMemberConfig(modifiedConfig);
+    m_leaderElection->updateSelfConfig(memberInfo);
+}
+
+void HotstuffInitializer::initConsensusFailOver(KeyInterface::Ptr _nodeID)
+{
+    m_memberFactory = std::make_shared<bcostars::protocol::MemberFactoryImpl>();
+
+#ifdef WITH_TIKV
+    auto leaderElectionFactory = std::make_shared<LeaderElectionFactory>(m_memberFactory);
+#endif
+    // leader key: /${chainID}/consensus/${nodeID}
+    std::string leaderKey =
+        "/" + m_nodeConfig->chainId() + bcos::election::CONSENSUS_LEADER_DIR + _nodeID->hex();
+
+    std::string nodeConfig;
+    m_groupInfoCodec->serialize(nodeConfig, m_groupInfo);
+
+#ifdef WITH_TIKV
+    m_leaderElection = leaderElectionFactory->createLeaderElection(m_nodeConfig->memberID(),
+        nodeConfig, m_nodeConfig->failOverClusterUrl(), leaderKey, "consensus_fault_tolerance",
+        m_nodeConfig->leaseTTL(), m_nodeConfig->pdCaPath(), m_nodeConfig->pdCertPath(),
+        m_nodeConfig->pdKeyPath());
+
+    // register the handler
+    m_leaderElection->registerOnCampaignHandler(
+        [this](bool _success, bcos::protocol::MemberInterface::Ptr _leader) {
+            m_hotstuff->enableAsMasterNode(_success);
+            m_blockSync->enableAsMaster(_success);
+            INITIALIZER_LOG(INFO) << LOG_DESC("onCampaignHandler") << LOG_KV("success", _success)
+                                  << LOG_KV("leader", _leader ? _leader->memberID() : "None");
+            if (!_success)
+            {
+                return;
+            }
+            auto schedulerManager =
+                std::dynamic_pointer_cast<bcos::scheduler::SchedulerManager>(m_scheduler);
+            schedulerManager->asyncSwitchTerm(_leader->seq(), [_leader](Error::Ptr&& error) {
+                INITIALIZER_LOG(INFO)
+                    << "Notify scheduler switch " << (error ? "failed" : "success") << " with"
+                    << LOG_KV("seq", _leader->seq());
+            });
+        });
+    INITIALIZER_LOG(INFO) << LOG_DESC("initConsensusFailOver") << LOG_KV("leaderKey", leaderKey)
+                          << LOG_KV("nodeConfig", nodeConfig);
+#endif
+}

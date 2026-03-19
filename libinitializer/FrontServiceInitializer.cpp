@@ -25,6 +25,7 @@
 #include <bcos-framework/consensus/ConsensusInterface.h>
 #include <bcos-framework/gateway/GatewayInterface.h>
 #include <bcos-framework/gateway/GroupNodeInfo.h>
+#include <bcos-framework/ledger/LedgerTypeDef.h>
 #include <bcos-framework/sync/BlockSyncInterface.h>
 #include <bcos-framework/txpool/TxPoolInterface.h>
 #include <bcos-front/FrontServiceFactory.h>
@@ -83,11 +84,14 @@ void FrontServiceInitializer::init(bcos::consensus::ConsensusInterface::Ptr _pbf
 void FrontServiceInitializer::initMsgHandlers(bcos::consensus::ConsensusInterface::Ptr _pbft,
     bcos::sync::BlockSyncInterface::Ptr _blockSync, bcos::txpool::TxPoolInterface::Ptr _txpool)
 {
+    auto consensusModuleID = (m_nodeConfig->consensusType() == bcos::ledger::HOTSTUFF_CONSENSUS_TYPE)
+                                 ? bcos::protocol::ModuleID::Hotstuff
+                                 : bcos::protocol::ModuleID::PBFT;
     // register the message dispatcher handler to the frontService
     // register the message dispatcher for PBFT module
     m_front->registerModuleMessageDispatcher(
-        bcos::protocol::ModuleID::PBFT, [_pbft](bcos::crypto::NodeIDPtr _nodeID,
-                                            const std::string& _id, bcos::bytesConstRef _data) {
+        consensusModuleID, [_pbft](bcos::crypto::NodeIDPtr _nodeID,
+                              const std::string& _id, bcos::bytesConstRef _data) {
             _pbft->asyncNotifyConsensusMessage(
                 nullptr, _id, std::move(_nodeID), _data, [](const bcos::Error::Ptr& _error) {
                     if (_error)
@@ -99,8 +103,9 @@ void FrontServiceInitializer::initMsgHandlers(bcos::consensus::ConsensusInterfac
                     }
                 });
         });
-    FRONTSERVICE_LOG(INFO) << LOG_DESC(
-        "registerModuleMessageDispatcher for the consensus module success");
+    FRONTSERVICE_LOG(INFO)
+        << LOG_DESC("registerModuleMessageDispatcher for the consensus module success")
+        << LOG_KV("moduleID", bcos::protocol::moduleIDToString(consensusModuleID));
 
     // register the message dispatcher for the txsSync module
     //

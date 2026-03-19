@@ -43,6 +43,7 @@
 #include "fisco-bcos-tars-service/Common/TarsUtils.h"
 #include "libinitializer/BaselineSchedulerInitializer.h"
 #include "libinitializer/ProPBFTInitializer.h"
+#include "libinitializer/HotstuffInitializer.h"
 #include <bcos-crypto/hasher/AnyHasher.h>
 #include <bcos-crypto/interfaces/crypto/CommonType.h>
 #include <bcos-crypto/signature/key/KeyFactoryImpl.h>
@@ -358,38 +359,74 @@ void Initializer::init(bcos::protocol::NodeArchitectureType _nodeArchType,
     auto nodeTimeMaintenance = std::make_shared<NodeTimeMaintenance>();
 
     // build and init the pbft related modules
-    if (_nodeArchType == protocol::NodeArchitectureType::AIR)
-    {
-        m_pbftInitializer = std::make_shared<PBFTInitializer>(_nodeArchType, m_nodeConfig,
+    if(m_nodeConfig->consensusType()=="hotstuff"){
+        
+        m_hotstuffInitializer = std::make_shared<HotstuffInitializer>(_nodeArchType, m_nodeConfig,
             m_protocolInitializer, m_txpoolInitializer->txpool(), ledger, m_scheduler,
             consensusStorage, m_frontServiceInitializer->front(), nodeTimeMaintenance);
-        auto nodeID = m_protocolInitializer->keyPair()->publicKey();
-        auto frontService = m_frontServiceInitializer->front();
-        auto groupID = m_nodeConfig->groupId();
-        auto blockSync =
-            std::dynamic_pointer_cast<bcos::sync::BlockSync>(m_pbftInitializer->blockSync());
 
-        auto nodeProtocolInfo = g_BCOSConfig.protocolInfo(protocol::ProtocolModuleID::NodeService);
-        // registerNode when air node first start-up
-        _gateway->registerNode(
-            groupID, nodeID, blockSync->config()->nodeType(), frontService, nodeProtocolInfo);
-        INITIALIZER_LOG(INFO) << LOG_DESC("registerNode") << LOG_KV("group", groupID)
-                              << LOG_KV("node", nodeID->hex())
-                              << LOG_KV("type", blockSync->config()->nodeType());
-        // update the frontServiceInfo when nodeType changed
-        blockSync->config()->registerOnNodeTypeChanged(
-            [_gateway, groupID, nodeID, frontService, nodeProtocolInfo](protocol::NodeType _type) {
-                _gateway->registerNode(groupID, nodeID, _type, frontService, nodeProtocolInfo);
-                INITIALIZER_LOG(INFO) << LOG_DESC("registerNode") << LOG_KV("group", groupID)
-                                      << LOG_KV("node", nodeID->hex()) << LOG_KV("type", _type);
-            });
+        if (_nodeArchType == protocol::NodeArchitectureType::AIR)
+        {
+            auto nodeID = m_protocolInitializer->keyPair()->publicKey();
+            auto frontService = m_frontServiceInitializer->front();
+            auto groupID = m_nodeConfig->groupId();
+            auto blockSync =
+                std::dynamic_pointer_cast<bcos::sync::BlockSync>(m_hotstuffInitializer->blockSync());
+
+            auto nodeProtocolInfo =
+                g_BCOSConfig.protocolInfo(protocol::ProtocolModuleID::NodeService);
+            _gateway->registerNode(
+                groupID, nodeID, blockSync->config()->nodeType(), frontService, nodeProtocolInfo);
+            INITIALIZER_LOG(INFO)
+                << LOG_DESC("registerNode (HotStuff)") << LOG_KV("group", groupID)
+                << LOG_KV("node", nodeID->hex())
+                << LOG_KV("type", blockSync->config()->nodeType());
+
+            blockSync->config()->registerOnNodeTypeChanged(
+                [_gateway, groupID, nodeID, frontService, nodeProtocolInfo](
+                    protocol::NodeType _type) {
+                    _gateway->registerNode(groupID, nodeID, _type, frontService, nodeProtocolInfo);
+                    INITIALIZER_LOG(INFO) << LOG_DESC("registerNode (HotStuff)")
+                                          << LOG_KV("group", groupID)
+                                          << LOG_KV("node", nodeID->hex()) << LOG_KV("type", _type);
+                });
+        }
+    }else{
+
+        if (_nodeArchType == protocol::NodeArchitectureType::AIR)
+        {
+            m_pbftInitializer = std::make_shared<PBFTInitializer>(_nodeArchType, m_nodeConfig,
+                m_protocolInitializer, m_txpoolInitializer->txpool(), ledger, m_scheduler,
+                consensusStorage, m_frontServiceInitializer->front(), nodeTimeMaintenance);
+            auto nodeID = m_protocolInitializer->keyPair()->publicKey();
+            auto frontService = m_frontServiceInitializer->front();
+            auto groupID = m_nodeConfig->groupId();
+            auto blockSync =
+                std::dynamic_pointer_cast<bcos::sync::BlockSync>(m_pbftInitializer->blockSync());
+
+            auto nodeProtocolInfo = g_BCOSConfig.protocolInfo(protocol::ProtocolModuleID::NodeService);
+            // registerNode when air node first start-up
+            _gateway->registerNode(
+                groupID, nodeID, blockSync->config()->nodeType(), frontService, nodeProtocolInfo);
+            INITIALIZER_LOG(INFO) << LOG_DESC("registerNode") << LOG_KV("group", groupID)
+                                << LOG_KV("node", nodeID->hex())
+                                << LOG_KV("type", blockSync->config()->nodeType());
+            // update the frontServiceInfo when nodeType changed
+            blockSync->config()->registerOnNodeTypeChanged(
+                [_gateway, groupID, nodeID, frontService, nodeProtocolInfo](protocol::NodeType _type) {
+                    _gateway->registerNode(groupID, nodeID, _type, frontService, nodeProtocolInfo);
+                    INITIALIZER_LOG(INFO) << LOG_DESC("registerNode") << LOG_KV("group", groupID)
+                                        << LOG_KV("node", nodeID->hex()) << LOG_KV("type", _type);
+                });
+        }
+        else
+        {
+            m_pbftInitializer = std::make_shared<ProPBFTInitializer>(_nodeArchType, m_nodeConfig,
+                m_protocolInitializer, m_txpoolInitializer->txpool(), ledger, m_scheduler,
+                consensusStorage, m_frontServiceInitializer->front(), nodeTimeMaintenance);
+        }
     }
-    else
-    {
-        m_pbftInitializer = std::make_shared<ProPBFTInitializer>(_nodeArchType, m_nodeConfig,
-            m_protocolInitializer, m_txpoolInitializer->txpool(), ledger, m_scheduler,
-            consensusStorage, m_frontServiceInitializer->front(), nodeTimeMaintenance);
-    }
+
     if (_nodeArchType == bcos::protocol::NodeArchitectureType::MAX)
     {
         INITIALIZER_LOG(INFO) << LOG_DESC("Register switch handler in scheduler manager");
@@ -406,17 +443,26 @@ void Initializer::init(bcos::protocol::NodeArchitectureType _nodeArchType,
             consensus->clearExceptionProposalState(blockNumber);
         });
     }
+    
     // init the txpool
     m_txpoolInitializer->init();
 
     // Note: must init PBFT after txpool, in case of pbft calls txpool to verifyBlock before
     // txpool init finished
-    m_pbftInitializer->init();
+    if (m_nodeConfig->consensusType()=="hotstuff")
+    {
+        m_hotstuffInitializer->init();
+        m_frontServiceInitializer->init(
+        m_hotstuffInitializer->hotstuff(), m_hotstuffInitializer->blockSync(), m_txpoolInitializer->txpool());
+    }
+    else
+    {
+        m_pbftInitializer->init();
+        m_frontServiceInitializer->init(
+        m_pbftInitializer->pbft(), m_pbftInitializer->blockSync(), m_txpoolInitializer->txpool());
+    }
 
     // init the frontService
-    m_frontServiceInitializer->init(
-        m_pbftInitializer->pbft(), m_pbftInitializer->blockSync(), m_txpoolInitializer->txpool());
-
     if (m_nodeConfig->enableArchive())
     {
         INITIALIZER_LOG(INFO) << LOG_BADGE("create archive service");
@@ -481,7 +527,14 @@ void Initializer::initNotificationHandlers(bcos::rpc::RPCInterface::Ptr _rpc)
             _rpc->asyncNotifyBlockNumber(groupID, nodeName, number, [](bcos::Error::Ptr) {});
         });
 
-    m_pbftInitializer->initNotificationHandlers(_rpc);
+    if (m_hotstuffInitializer)
+    {
+        m_hotstuffInitializer->initNotificationHandlers(_rpc);
+    }
+    else if (m_pbftInitializer)
+    {
+        m_pbftInitializer->initNotificationHandlers(_rpc);
+    }
 }
 
 void Initializer::initSysContract()
@@ -583,7 +636,10 @@ void Initializer::start()
     {
         m_pbftInitializer->start();
     }
-
+    if (m_hotstuffInitializer)
+    {
+        m_hotstuffInitializer->start();
+    }
     if (m_frontServiceInitializer)
     {
         m_frontServiceInitializer->start();
@@ -605,6 +661,10 @@ void Initializer::stop()
         if (m_pbftInitializer)
         {
             m_pbftInitializer->stop();
+        }
+        if (m_hotstuffInitializer)
+        {
+            m_hotstuffInitializer->stop();
         }
         if (m_txpoolInitializer)
         {

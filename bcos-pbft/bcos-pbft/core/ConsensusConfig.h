@@ -159,9 +159,9 @@ protected:
     std::atomic_bool m_asMasterNode = {false};
     uint32_t m_compatibilityVersion = (uint32_t)(bcos::protocol::DEFAULT_VERSION);
 
-    // default timeout is 3000ms
-    std::atomic<uint64_t> m_consensusTimeout = {3000};
-    constexpr const static uint64_t s_consensusTimeout = 3000;
+    // default timeout is 10000ms
+    std::atomic<uint64_t> m_consensusTimeout = {10000};
+    constexpr const static uint64_t s_consensusTimeout = 10000;
 
     // default blockTxCountLimit is 1000
     std::atomic<uint64_t> m_blockTxCountLimit = {1000};

@@ -2017,6 +2017,11 @@ bool Ledger::buildGenesisBlock(
             sysTable->setRow(SYSTEM_KEY_TX_GAS_PRICE, std::move(gasPriceEntry));
         }
 
+        // record consensus type for downstream selection
+        Entry consensusTypeEntry;
+        consensusTypeEntry.setObject(SystemConfigEntry(std::string(genesis.m_consensusType), 0));
+        sysTable->setRow(SYSTEM_KEY_CONSENSUS_TYPE, std::move(consensusTypeEntry));
+
         if (RPBFT_CONSENSUS_TYPE == genesis.m_consensusType &&
             versionNumber >= (uint32_t)protocol::BlockVersion::V3_5_VERSION)
         {

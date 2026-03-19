@@ -260,11 +260,13 @@ task::Task<void> tag_invoke(ledger::tag_t<getLedgerConfig> /*unused*/, auto& sto
     co_await readFromStorage(features, storage, blockNumber);
     ledgerConfig.setFeatures(features);
 
+    auto consensusTypeConfig = sysConfig.get(ledger::SystemConfig::consensus_type);
     auto enableRPBFT =
         (sysConfig.getOrDefault(ledger::SystemConfig::feature_rpbft, "0").first == "1");
-    ledgerConfig.setConsensusType(
-        std::string(enableRPBFT ? ledger::RPBFT_CONSENSUS_TYPE : ledger::PBFT_CONSENSUS_TYPE));
-    if (enableRPBFT)
+    auto consensusType = consensusTypeConfig ? consensusTypeConfig->first :
+        std::string(enableRPBFT ? ledger::RPBFT_CONSENSUS_TYPE : ledger::PBFT_CONSENSUS_TYPE);
+    ledgerConfig.setConsensusType(consensusType);
+    if (consensusType == ledger::RPBFT_CONSENSUS_TYPE)
     {
         ledgerConfig.setCandidateSealerNodeList(::ranges::views::filter(nodeList, [](auto& node) {
             return node.type == consensus::Type::consensus_candidate_sealer;

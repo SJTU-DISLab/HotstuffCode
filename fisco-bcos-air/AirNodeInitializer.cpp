@@ -73,12 +73,12 @@ void AirNodeInitializer::init(std::string const& _configFilePath, std::string co
     m_nodeInitializer->init(bcos::protocol::NodeArchitectureType::AIR, _configFilePath,
         _genesisFile, m_gateway, true, m_logInitializer->logPath());
 
-    auto pbftInitializer = m_nodeInitializer->pbftInitializer();
-    auto groupInfo = m_nodeInitializer->pbftInitializer()->groupInfo();
+    auto hotstuffInitializer = m_nodeInitializer->hotstuffInitializer();
+    auto groupInfo = m_nodeInitializer->hotstuffInitializer()->groupInfo();
     auto nodeService =
         std::make_shared<NodeService>(m_nodeInitializer->ledger(), m_nodeInitializer->scheduler(),
-            m_nodeInitializer->txPoolInitializer()->txpool(), pbftInitializer->pbft(),
-            pbftInitializer->blockSync(), m_nodeInitializer->protocolInitializer()->blockFactory());
+            m_nodeInitializer->txPoolInitializer()->txpool(), hotstuffInitializer->hotstuff(),
+            hotstuffInitializer->blockSync(), m_nodeInitializer->protocolInitializer()->blockFactory());
 
     // create rpc
     RpcFactory rpcFactory(nodeConfig->chainId(), m_gateway, keyFactory,

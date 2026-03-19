@@ -619,7 +619,7 @@ void GatewayConfig::initFlowControlConfig(const boost::property_tree::ptree& _pt
 
     // modules_without_bw_limit=raft,pbft
     std::string strModulesWithoutLimit = _pt.get<std::string>(
-        "flow_control.modules_without_bw_limit", "raft,pbft,cons_txs_sync,txs_sync");
+        "flow_control.modules_without_bw_limit", "raft,pbft,hotstuff,cons_txs_sync,txs_sync");
 
     std::set<uint16_t> moduleIDs;
     std::vector<std::string> modules;
@@ -658,7 +658,7 @@ void GatewayConfig::initFlowControlConfig(const boost::property_tree::ptree& _pt
                     InvalidParameter() << errinfo_comment(
                         "load flow_control config items, unrecognized module: " + module +
                         " ,list of available modules: "
-                        "raft,pbft,amop,block_sync,txs_sync,light_node"));
+                        "raft,pbft,hotstuff,amop,block_sync,txs_sync,light_node"));
             }
 
             GATEWAY_CONFIG_LOG(INFO)

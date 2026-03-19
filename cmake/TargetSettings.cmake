@@ -36,6 +36,9 @@ set(PBFT_TARGET "pbft")
 # bcos-rpbft
 set(RPBFT_TARGET "rpbft")
 
+# bcos-hotstuff
+set(HOTSTUFF_TARGET "hotstuff")
+
 # bcos-storage
 set(STORAGE_TARGET "storage")
 

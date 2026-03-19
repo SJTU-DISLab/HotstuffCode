@@ -1,0 +1,90 @@
+syntax = "proto3";
+package bcos.consensus.pb;
+import "bcos-pbft/core/proto/Consensus.proto";
+
+message BaseMessage {
+  int32 version        = 1;
+  int64 index          = 2; // block height
+  bytes hash           = 3; // message/prop hash (if applicable)
+  int64 view           = 4;
+  int64 timestamp      = 5;
+  int64 generatedFrom  = 6; // IndexType
+  bytes signatureHash  = 7; // H(signatureData) — optional cache
+  bytes signatureData  = 8; // canonical bytes used for per-message signatures
+}
+
+message QuorumCert {
+  int64 view                   = 1;
+  bytes blockHash              = 2;
+  bytes aggregatedSignature    = 3;
+  repeated int64 signerIndices = 4;
+  uint64 totalWeight           = 5;
+  int64 index                  = 6; // block number / proposal index
+}
+
+message TimeoutCert {
+  int64 view                   = 1;
+  QuorumCert highQC            = 2;
+  bytes aggregatedSignature    = 3;
+  repeated int64 signerIndices = 4;
+}
+
+message SyncInfo {
+  QuorumCert highQC     = 1; // required
+  QuorumCert lockedQC   = 2; // optional
+  QuorumCert commitQC   = 3; // optional
+  TimeoutCert timeoutCert= 4; // optional (a.k.a. TC)
+}
+
+// ---------- Proposal ----------
+message HotstuffRawProposal {
+  bcos.consensus.RawProposal proposal          = 1;
+  QuorumCert  justifyQC         = 2;
+  bytes       proposerSignature = 3;
+  bytes       proposer          = 4;
+}
+
+// ---------- Messages ----------
+message ProposalMsg {
+  BaseMessage         message  = 1;
+  HotstuffRawProposal proposal = 2;
+}
+
+message VoteMsg {
+  BaseMessage  message         = 1;
+  bytes        votedBlockHash  = 2;
+  bytes        voterSignature  = 3;
+  bytes        voter           = 4;
+  uint64       weight          = 5;
+  int64        voterIndex      = 6;
+}
+
+message NewViewMsg {
+  BaseMessage message          = 1;
+  SyncInfo    sync             = 2;
+  bytes       replicaSignature = 3;
+}
+
+message TimeoutMsg {
+  BaseMessage message          = 1;
+  SyncInfo    sync             = 2;
+  bytes       timeoutSignature = 3;
+}
+
+// ---------- Req/Resp ----------
+message ProposalRequest {
+  BaseMessage message = 1;
+  int64       size    = 2;
+}
+
+message ProposalResponse {
+  repeated HotstuffRawProposal proposals = 1;
+}
+
+// ---------- Transport Envelope ----------
+message RawMessage {
+  int32 version            = 1;
+  int32 type               = 2; // aligns with C++ enum MessageType
+  bytes envelopeSignature  = 3; // optional envelope-level auth
+  bytes payload            = 4; // encoded inner message
+}

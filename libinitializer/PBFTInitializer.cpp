@@ -26,6 +26,7 @@
 #ifdef WITH_LEDGER_ELECTION
 #include <bcos-leader-election/src/LeaderElectionFactory.h>
 #endif
+#include <bcos-hotstuff/hotstuff/HotstuffFactory.h>
 #include <bcos-pbft/pbft/PBFTFactory.h>
 #include <bcos-rpbft/bcos-rpbft/rpbft/utilities/RPBFTFactory.h>
 #include <bcos-scheduler/src/SchedulerManager.h>
@@ -442,6 +443,15 @@ void PBFTInitializer::createPBFT()
             m_txpool, m_protocolInitializer->blockFactory(),
             m_protocolInitializer->txResultFactory());
         m_pbft = rpbftFactory->createRPBFT();
+    }
+    else if (m_nodeConfig->consensusType() == ledger::HOTSTUFF_CONSENSUS_TYPE)
+    {
+        // HotStuff 由 HotstuffInitializer 构建，此处保持 PBFT 默认以避免类型不匹配
+        auto pbftFactory = std::make_shared<PBFTFactory>(m_protocolInitializer->cryptoSuite(),
+            m_protocolInitializer->keyPair(), m_frontService, kvStorage, m_ledger, m_scheduler,
+            m_txpool, m_protocolInitializer->blockFactory(),
+            m_protocolInitializer->txResultFactory());
+        m_pbft = pbftFactory->createPBFT();
     }
 
     auto pbftConfig = m_pbft->pbftEngine()->pbftConfig();

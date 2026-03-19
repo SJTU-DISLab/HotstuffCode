@@ -441,11 +441,13 @@ bcos::task::Task<void> bcos::ledger::tag_invoke(
     ledgerConfig.setHash(co_await getBlockHash(ledger, blockNumber));
     ledgerConfig.setFeatures(co_await getFeatures(ledger));
 
+    auto consensusTypeConfig = sysConfig.get(ledger::SystemConfig::consensus_type);
     auto enableRPBFT =
         (sysConfig.getOrDefault(ledger::SystemConfig::feature_rpbft, "0").first == "1");
-    ledgerConfig.setConsensusType(
-        std::string(enableRPBFT ? ledger::RPBFT_CONSENSUS_TYPE : ledger::PBFT_CONSENSUS_TYPE));
-    if (enableRPBFT)
+    auto consensusType = consensusTypeConfig ? consensusTypeConfig->first :
+        std::string(enableRPBFT ? ledger::RPBFT_CONSENSUS_TYPE : ledger::PBFT_CONSENSUS_TYPE);
+    ledgerConfig.setConsensusType(consensusType);
+    if (consensusType == ledger::RPBFT_CONSENSUS_TYPE)
     {
         ledgerConfig.setCandidateSealerNodeList(::ranges::views::filter(nodeList, [](auto& node) {
             return node.type == consensus::Type::consensus_candidate_sealer;
